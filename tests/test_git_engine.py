@@ -53,7 +53,7 @@ class RepoTestCase(unittest.TestCase):
 
 class StatusTests(RepoTestCase):
     def test_paths_with_spaces_quotes_and_unicode(self):
-        names = ["with space.txt", 'quo"te.txt', "Документ.md", "dir/sub file.cs"]
+        names = ["with space.txt", 'quo"te.txt', "Документ.md", "dir/sub file.cs", "with\rreturn.txt"]
         for n in names:
             write(self.root, n, "x\n")
         self.assertEqual(self.paths("untracked"), sorted(names))
@@ -76,6 +76,43 @@ class StatusTests(RepoTestCase):
         self.assertEqual([(x["path"], x["status"]) for x in st["staged"]], [("renamed file.txt", "R")])
         self.assertEqual(st["unstaged"], [])
         self.assertEqual(st["untracked"], [])
+
+    def test_literal_pathspecs_for_stage_diff_and_discard(self):
+        names = ["*.txt", "other.txt", ":(glob)*.txt"]
+        for name in names:
+            write(self.root, name, "original\n")
+        self.assertTrue(self.git.stage_file("*.txt"))
+        self.assertEqual(self.paths("staged"), ["*.txt"])
+        self.assertTrue(self.git.stage_all())
+        self.assertTrue(self.git.unstage_file(":(glob)*.txt"))
+        self.assertEqual(self.paths("staged"), ["*.txt", "other.txt"])
+        self.assertTrue(self.git.commit("add files")[0])
+        write(self.root, "*.txt", "first\n")
+        write(self.root, "other.txt", "second\n")
+        self.assertNotIn("second", self.git.get_file_diff("*.txt"))
+        self.assertTrue(self.git.discard_file("*.txt")[0])
+        self.assertEqual(self.paths("unstaged"), ["other.txt"])
+
+    def test_discard_one_untracked_file_does_not_clean_others(self):
+        for name in ("*.txt", "keep.txt"):
+            write(self.root, name, "work\n")
+        self.assertTrue(self.git.discard_file("*.txt", untracked=True)[0])
+        self.assertEqual(self.paths("untracked"), ["keep.txt"])
+
+    def test_unstage_rename_restores_both_index_entries(self):
+        sh(self.root, "mv", "base.txt", "renamed file.txt")
+        write(self.root, "keep.txt", "staged\n")
+        self.git.stage_file("keep.txt")
+        item = next(x for x in self.git.get_status_files()["staged"] if x["status"] == "R")
+        diff = self.git.get_file_diff(item["path"], staged=True, original_path=item["original_path"])
+        self.assertIn("rename from base.txt", diff)
+        self.assertTrue(self.git.unstage_file("renamed file.txt"))
+        self.assertEqual(self.paths("staged"), ["keep.txt"])
+        self.assertEqual(self.paths("unstaged"), ["base.txt"])
+        self.assertEqual(self.paths("untracked"), ["renamed file.txt"])
+
+    def test_no_diff_for_clean_tracked_file(self):
+        self.assertEqual(self.git.get_file_diff("base.txt"), "")
 
     def test_deleted_file(self):
         os.remove(os.path.join(self.root, "base.txt"))
@@ -145,6 +182,19 @@ class CommitToolsTests(RepoTestCase):
         self.assertTrue(ok, msg)
         self.assertEqual(self.git.get_last_commit_message(), ("new subject", "kept body"))
         self.assertEqual([x["path"] for x in self.git.get_status_files()["staged"]], ["staged.txt"])
+
+    def test_publish_scaffolding_excludes_other_edits(self):
+        write(self.root, "base.txt", "staged\n")
+        self.git.stage_file("base.txt")
+        write(self.root, "base.txt", "unstaged\n")
+        write(self.root, "draft", "not for publication\n")
+        write(self.root, "README.md", "# Test\n")
+        ok, msg = self.git.commit_generated_files(["README.md"])
+        self.assertTrue(ok, msg)
+        self.assertEqual(sh(self.root, "show", "--name-only", "--format=", "HEAD").strip(), "README.md")
+        self.assertEqual(sh(self.root, "show", ":base.txt"), "staged\n")
+        self.assertEqual(self.paths("unstaged"), ["base.txt"])
+        self.assertEqual(self.paths("untracked"), ["draft"])
 
     def test_is_head_pushed(self):
         self.assertFalse(self.git.is_head_pushed())
@@ -284,6 +334,7 @@ class PushSafetyTests(RepoTestCase):
         self.assertEqual(self.git.push(token="t"), (False, DETACHED_HEAD_MSG))
         self.assertEqual(self.git.pull(token="t"), (False, DETACHED_HEAD_MSG))
         self.assertFalse(self.git.push_initial(branch="HEAD (abc)")[0])
+        self.assertEqual(self.git.push_initial(branch="main"), (False, DETACHED_HEAD_MSG))
 
     def test_auth_env_keeps_token_out_of_config(self):
         url = "https://github.com/owner/repo.git"
@@ -304,6 +355,36 @@ class PushSafetyTests(RepoTestCase):
         sh(self.root, "remote", "add", "origin", "git@github.com:owner/repo.git")
         self.assertIsNone(self.git._auth_env("tok"))
         self.assertIsNone(self.git._auth_env(""))
+
+    def test_github_token_only_for_github_https(self):
+        sh(self.root, "remote", "add", "origin", "https://github.com/owner/repo.git")
+        for url in ("https://git.example.org/user/repo.git", "https://notgithub.com/a/b",
+                    "https://example.org/github.com/a/b", "https://github.com:8443/a/b",
+                    "https://github.com:bad/a/b"):
+            with self.subTest(url=url):
+                self.git.set_remote_url("origin", url)
+                self.assertIsNone(self.git._auth_env("test-token"))
+                self.assertEqual(self.git.get_github_coords(), (None, None))
+        for url in ("git@github.com:owner/repo.git", "ssh://git@github.com/owner/repo.git",
+                    "https://github.com/owner/repo.git/"):
+            self.git.set_remote_url("origin", url)
+            self.assertEqual(self.git.get_github_coords(), ("owner", "repo"))
+
+    def test_push_url_can_differ_from_fetch_url(self):
+        sh(self.root, "remote", "add", "origin", "https://github.com/a/b.git")
+        sh(self.root, "remote", "set-url", "--push", "origin", "https://other.example/a/b.git")
+        self.assertIsNotNone(self.git._auth_env("test-token"))
+        self.assertIsNone(self.git._auth_env("test-token", push=True))
+
+    def test_initial_push_requires_expected_branch(self):
+        remote = tempfile.TemporaryDirectory()
+        self.addCleanup(remote.cleanup)
+        sh(remote.name, "init", "-q", "--bare", "-b", "main")
+        self.git.add_remote("origin", remote.name)
+        self.git.create_branch("feature/HEADERS")
+        self.assertFalse(self.git.push_initial(branch="main")[0])
+        self.assertTrue(self.git.push_initial(branch="feature/HEADERS")[0])
+        self.assertEqual(self.git.get_upstream(), "origin/feature/HEADERS")
 
     def test_push_to_local_bare_remote(self):
         remote = tempfile.TemporaryDirectory()

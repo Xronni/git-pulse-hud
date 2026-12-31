@@ -20,11 +20,6 @@ window.git-pulse-window,
     padding: 20px 14px 16px 14px;
 }
 
-.brand-icon {
-    border-radius: 8px;
-    box-shadow: 0 4px 14px rgba(56, 189, 248, 0.30);
-}
-
 .brand-title {
     font-size: 16px;
     font-weight: 800;
@@ -509,21 +504,30 @@ revealer:focus-visible,
     font-weight: 700;
 }
 
-/* Branch Switcher Button */
-.branch-switch-btn {
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 8px;
-    padding: 4px 10px;
-    color: #cbd5e1;
-    font-size: 12px;
-    font-weight: 600;
+button.repo-folder {
+    min-height: 24px;
+    min-width: 24px;
+    padding: 1px;
+    margin-left: -4px;
 }
 
-.branch-switch-btn:hover {
-    background: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
+button.branch-switch-btn {
+    min-height: 24px;
+    min-width: 0;
+    background: rgba(129, 140, 248, 0.11);
+    border: 1px solid rgba(129, 140, 248, 0.20);
+    border-radius: 7px;
+    padding: 0 7px;
+    color: #b6c1ff;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.branch-switch-btn:hover {
+    background: rgba(129, 140, 248, 0.21);
+    border-color: rgba(129, 140, 248, 0.38);
+    color: #e0e7ff;
 }
 
 /* Token Guide Dialog Styles */
@@ -591,18 +595,6 @@ revealer:focus-visible,
 
 
 /* Branch manager */
-button.branch-badge-btn {
-    min-height: 0;
-    min-width: 0;
-    padding: 2px 7px;
-    box-shadow: none;
-}
-
-button.branch-badge-btn:hover {
-    background: rgba(34, 197, 94, 0.24);
-    border-color: rgba(34, 197, 94, 0.45);
-}
-
 .branch-popover > contents {
     background: #151a24;
     border: 1px solid rgba(255, 255, 255, 0.09);

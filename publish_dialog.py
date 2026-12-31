@@ -14,6 +14,7 @@ import re
 import threading
 import subprocess
 from i18n import t
+from git_engine import DETACHED_HEAD_MSG
 from repo_templates import (
     GITIGNORE_TEMPLATES,
     LICENSE_TEMPLATES,
@@ -371,6 +372,14 @@ class PublishToGitHubDialog(Gtk.Window):
         ).start()
 
     def _publish_worker(self, name, description, is_private, create_readme, create_gitignore, gitignore_key, create_license, license_key):
+        cur_branch = self.git.get_branch_name()
+        if not cur_branch:
+            GLib.idle_add(self._on_publish_failed, DETACHED_HEAD_MSG)
+            return
+        if self.git.has_remote("origin"):
+            GLib.idle_add(self._on_publish_failed, "This repository already has an origin remote.")
+            return
+
         # 0. Ensure Git author identity so commits never fail on a clean OS
         author_name = "Developer"
         author_email = "developer@users.noreply.github.com"
@@ -439,33 +448,18 @@ class PublishToGitHubDialog(Gtk.Window):
                 except Exception:
                     pass
 
-            self.git.stage_all()
-            ok_commit, msg_commit = self.git.commit("feat: initial commit")
-            if not self.git.has_commits():
-                # Allow empty commit as last resort
-                subprocess.run(
-                    ["git", "commit", "--allow-empty", "-m", "feat: initial commit"],
-                    cwd=self.git.root_path,
-                    capture_output=True,
-                    text=True,
-                    check=False
-                )
-
-            # Ensure we actually have commits now
-            if not self.git.has_commits():
-                GLib.idle_add(self._on_publish_failed, f"Could not create initial commit: {msg_commit}")
+            if not self.git.stage_all():
+                GLib.idle_add(self._on_publish_failed, "Could not stage files for the initial commit.")
                 return
-        else:
-            # Case B: Repository already had commits, but we generated new initialization files
-            if files_created:
-                self.git.stage_all()
-                self.git.commit(f"chore: add {', '.join(files_created)}")
-
-        # Ensure branch is named 'main'
-        cur_branch = self.git.get_current_branch()
-        if not cur_branch or "HEAD" in cur_branch or cur_branch == "no commits":
-            subprocess.run(["git", "branch", "-M", "main"], cwd=self.git.root_path, check=False)
-            cur_branch = "main"
+            ok, msg = self.git.commit("feat: initial commit")
+            if not ok:
+                GLib.idle_add(self._on_publish_failed, f"Could not create initial commit: {msg}")
+                return
+        elif files_created:
+            ok, msg = self.git.commit_generated_files(files_created)
+            if not ok:
+                GLib.idle_add(self._on_publish_failed, msg)
+                return
 
         # 3. Call GitHub API to create repository
         repo_data, err = self.telemetry.create_remote_repo(name, description, is_private)
@@ -473,15 +467,15 @@ class PublishToGitHubDialog(Gtk.Window):
             GLib.idle_add(self._on_publish_failed, err or "Failed to create repository")
             return
 
-        html_url = repo_data.get("html_url", f"https://github.com/{name}")
+        # Never push to a pre-existing remote if attaching the new one failed.
         clone_url = repo_data.get("clone_url")
-        owner_login = repo_data.get("owner", {}).get("login", "")
-
-        # 4. Add or update remote origin
-        if self.git.has_remote("origin"):
-            self.git.set_remote_url("origin", clone_url)
-        else:
-            self.git.add_remote("origin", clone_url)
+        if not clone_url:
+            GLib.idle_add(self._on_publish_failed, "GitHub did not return a clone URL.")
+            return
+        ok, msg = self.git.add_remote("origin", clone_url)
+        if not ok:
+            GLib.idle_add(self._on_publish_failed, msg)
+            return
 
         # 5. Push initial branch using authenticated URL
         tok = self.telemetry.token

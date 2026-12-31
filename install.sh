@@ -4,16 +4,20 @@ set -e
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESKTOP_FILE="$HOME/.local/share/applications/git-pulse-hud.desktop"
-ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+ICON_DIR="$HOME/.local/share/icons/hicolor"
 
 echo "==> Installing GitPulse HUD for user $(whoami)..."
 
 # Create directories if needed
 mkdir -p "$HOME/.local/share/applications"
-mkdir -p "$ICON_DIR"
-
-# Install icon
-cp "$APP_DIR/assets/icon.png" "$ICON_DIR/git-pulse-hud.png"
+# Support both the desktop entry name and the GTK application ID.
+for size in 256 512; do
+    dest="$ICON_DIR/${size}x${size}/apps"
+    src="$APP_DIR/assets/git-pulse-hud.png"
+    if [ "$size" = 512 ]; then src="$APP_DIR/assets/icon.png"; fi
+    install -Dm644 "$src" "$dest/git-pulse-hud.png"
+    ln -sf git-pulse-hud.png "$dest/io.github.xronni.gitpulse.png"
+done
 
 # Generate desktop file with absolute paths
 cat << DESKTOP > "$DESKTOP_FILE"

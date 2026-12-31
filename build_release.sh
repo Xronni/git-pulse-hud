@@ -3,7 +3,7 @@
 # Builds .deb package, portable .tar.gz archive, .zip, and SHA256SUMS.txt
 set -e
 
-VERSION="1.2.0"
+VERSION="1.2.1"
 APP_NAME="git-pulse-hud"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="$SCRIPT_DIR/dist"
@@ -25,7 +25,6 @@ mkdir -p "$DEB_ROOT/usr/bin"
 mkdir -p "$DEB_ROOT/usr/share/$APP_NAME"
 mkdir -p "$DEB_ROOT/usr/share/$APP_NAME/assets"
 mkdir -p "$DEB_ROOT/usr/share/applications"
-mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
 
 # Control file
 cat << CONTROL > "$DEB_ROOT/DEBIAN/control"
@@ -73,8 +72,14 @@ chmod 755 "$DEB_ROOT/DEBIAN/postrm"
 # Copy application files
 cp "$SCRIPT_DIR"/*.py "$DEB_ROOT/usr/share/$APP_NAME/"
 cp "$SCRIPT_DIR/style.css" "$DEB_ROOT/usr/share/$APP_NAME/"
-cp "$SCRIPT_DIR/assets/icon.png" "$DEB_ROOT/usr/share/$APP_NAME/assets/"
-cp "$SCRIPT_DIR/assets/icon.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/$APP_NAME.png"
+cp "$SCRIPT_DIR/assets/"{icon.png,git-pulse-hud.png,brand-44.png,brand-88.png,git-branch-symbolic.svg} "$DEB_ROOT/usr/share/$APP_NAME/assets/"
+for size in 256 512; do
+    dest="$DEB_ROOT/usr/share/icons/hicolor/${size}x${size}/apps"
+    src="$SCRIPT_DIR/assets/git-pulse-hud.png"
+    if [ "$size" = 512 ]; then src="$SCRIPT_DIR/assets/icon.png"; fi
+    install -Dm644 "$src" "$dest/$APP_NAME.png"
+    ln -s "$APP_NAME.png" "$dest/io.github.xronni.gitpulse.png"
+done
 
 # Executable launcher in /usr/bin
 cat << LAUNCHER > "$DEB_ROOT/usr/bin/$APP_NAME"
@@ -123,7 +128,7 @@ cp "$SCRIPT_DIR/test.sh" "$TAR_DIR/"
 cp "$SCRIPT_DIR/README.md" "$TAR_DIR/"
 cp "$SCRIPT_DIR/LICENSE" "$TAR_DIR/"
 cp "$SCRIPT_DIR/git-pulse-hud.desktop" "$TAR_DIR/"
-cp "$SCRIPT_DIR/assets/icon.png" "$TAR_DIR/assets/"
+cp "$SCRIPT_DIR/assets/"{icon.png,git-pulse-hud.png,brand-44.png,brand-88.png,git-branch-symbolic.svg} "$TAR_DIR/assets/"
 
 chmod +x "$TAR_DIR"/*.sh "$TAR_DIR/main.py"
 

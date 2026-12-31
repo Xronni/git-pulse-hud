@@ -465,7 +465,7 @@ class ChangesViewMixin:
         btn_diff.set_icon_name("edit-find-symbolic")
         btn_diff.set_tooltip_text(t("view_diff"))
         btn_diff.add_css_class("subtle-icon-btn")
-        btn_diff.connect("clicked", lambda b, fp=filepath, st=is_staged: self._show_diff(fp, st))
+        btn_diff.connect("clicked", lambda b: self._show_diff(filepath, is_staged, item.get("original_path")))
         row.append(btn_diff)
 
         self.files_container.append(row)
@@ -508,9 +508,9 @@ class ChangesViewMixin:
         self.sound.play("pop")
         self._load_repo_data()
 
-    def _show_diff(self, filepath, is_staged):
+    def _show_diff(self, filepath, is_staged, original_path=None):
         self.sound.play("click")
-        diff_text = self.git.get_file_diff(filepath, staged=is_staged)
+        diff_text = self.git.get_file_diff(filepath, staged=is_staged, original_path=original_path)
         dlg = DiffViewerDialog(
             self,
             filename=filepath,

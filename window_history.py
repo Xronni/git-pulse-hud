@@ -32,9 +32,7 @@ class HistoryViewMixin:
         top_row.append(title_box)
         top_row.append(Gtk.Box(hexpand=True))
 
-        self.btn_branch_switch = Gtk.Button(label="🌿 main ▾", css_classes=["branch-switch-btn"])
-        self.btn_branch_switch.set_tooltip_text(t("branch_switch_tooltip"))
-        self.btn_branch_switch.connect("clicked", self._on_branch_switcher_clicked)
+        self.btn_branch_switch = self._branch_button(24)
         top_row.append(self.btn_branch_switch)
 
         page.append(top_row)
@@ -56,7 +54,7 @@ class HistoryViewMixin:
             self.history_container.remove(child)
 
         if not self.git.is_valid():
-            self.btn_branch_switch.set_label("🌿 — ▾")
+            self._set_branch_name(self.btn_branch_switch, "")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             box.set_halign(Gtk.Align.CENTER)
             box.set_valign(Gtk.Align.CENTER)
@@ -73,7 +71,7 @@ class HistoryViewMixin:
             return
 
         cur_branch = self.git.get_current_branch()
-        self.btn_branch_switch.set_label(f"🌿 {cur_branch} ▾")
+        self._set_branch_name(self.btn_branch_switch, cur_branch)
 
         commits = self.git.get_commit_graph(45)
         if not commits:

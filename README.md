@@ -1,4 +1,4 @@
-# ⚡ GitPulse HUD — Modern GTK4 / Libadwaita Git & Analytics Companion
+# GitPulse HUD — Modern GTK4 / Libadwaita Git & Analytics Companion
 
 <p align="center">
   <img src="assets/icon.png" width="128" height="128" alt="GitPulse HUD Logo">
@@ -157,7 +157,10 @@ git-pulse-hud/
 ├── test.sh              # Fast test runner script (unit tests + verify_app.py)
 ├── tests/               # Unit tests for git_engine against throwaway repositories
 ├── assets/
-│   └── icon.png         # Modern 256x256 application logo
+│   ├── icon.png         # 512px desktop and README logo
+│   ├── git-pulse-hud.png # 256px desktop and portable window icon
+│   ├── brand-{44,88}.png # Sidebar logo at 1× and 2× scale
+│   └── git-branch-symbolic.svg # Branch picker icon
 ├── README.md            # Bilingual documentation & showcase
 └── LICENSE              # MIT License
 ```

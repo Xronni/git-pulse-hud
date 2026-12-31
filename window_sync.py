@@ -110,20 +110,25 @@ class SyncMixin:
 
     # --- Remote operations ---
 
-    def _run_remote_op(self, op, on_ok, error_title, silent=False):
+    def _run_remote_op(self, op, on_ok, error_title, silent=False, on_result=None):
         """Runs a network git op on a worker thread with the sync row in busy state."""
         if self._sync_busy:
             return
         self._set_sync_busy(True)
-        repo = self.git.root_path
+        git = self.git
 
         def _bg():
-            ok, out = op()
+            try:
+                ok, out = op(git)
+            except Exception as exc:
+                ok, out = False, str(exc)
 
             def _done():
                 self._set_sync_busy(False)
-                if repo != self.git.root_path:
+                if git is not self.git:
                     return False  # user switched repositories meanwhile
+                if on_result:
+                    on_result(ok, out)
                 if ok:
                     on_ok(out)
                 elif not silent:
@@ -139,11 +144,9 @@ class SyncMixin:
             return
         tok = self.telemetry.token
 
-        def op():
-            ok, out = self.git.fetch(token=tok)
+        def record_fetch(ok, out):
             self._last_fetch_time = time.time()
             self._last_fetch_error = "" if ok else (out or "")
-            return ok, out
 
         def on_ok(_out):
             if not silent:
@@ -151,7 +154,8 @@ class SyncMixin:
                 self._toast(t("fetch_done"))
             self._load_repo_data()
 
-        self._run_remote_op(op, on_ok, t("fetch_failed"), silent=silent)
+        self._run_remote_op(lambda git: git.fetch(token=tok), on_ok, t("fetch_failed"),
+                            silent=silent, on_result=record_fetch)
 
     def _do_push(self):
         if not self.git.is_valid():
@@ -170,7 +174,7 @@ class SyncMixin:
             self._toast(t("push_done"))
             self._load_repo_data()
 
-        self._run_remote_op(lambda: self.git.push(token=tok), on_ok, t("push_failed"))
+        self._run_remote_op(lambda git: git.push(token=tok), on_ok, t("push_failed"))
 
     def _do_pull(self):
         if not self.git.is_valid() or not self.git.has_remote("origin"):
@@ -186,17 +190,13 @@ class SyncMixin:
             self._toast(t("pull_done"))
             self._load_repo_data()
 
-        def on_fail_refresh():
-            # A pull that stops on conflicts leaves a merge in progress: show it
-            self._load_repo_data()
+        # Pull may stop on conflicts; reload on failure too, but only for the same project.
+        def refresh_on_failure(ok, _out):
+            if not ok:
+                self._load_repo_data()
 
-        def op():
-            res = self.git.pull(token=tok)
-            if not res[0]:
-                GLib.idle_add(lambda: (on_fail_refresh(), False)[1])
-            return res
-
-        self._run_remote_op(op, on_ok, t("pull_failed"))
+        self._run_remote_op(lambda git: git.pull(token=tok), on_ok, t("pull_failed"),
+                            on_result=refresh_on_failure)
 
     # --- Background timers ---
 
@@ -229,14 +229,14 @@ class SyncMixin:
         if self._poll_running or not self.is_active() or not self.git.is_valid():
             return True
         self._poll_running = True
-        repo = self.git.root_path
+        git = self.git
 
         def _bg():
-            sig = self.git.state_signature()
+            sig = git.state_signature()
 
             def _done():
                 self._poll_running = False
-                if sig is None or repo != self.git.root_path:
+                if sig is None or git is not self.git:
                     return False
                 previous = self._last_state_sig
                 self._last_state_sig = sig
@@ -261,7 +261,7 @@ class SyncMixin:
             minutes = float(self.config.get("auto_fetch_minutes", DEFAULT_AUTO_FETCH_MINUTES))
         except (TypeError, ValueError):
             minutes = DEFAULT_AUTO_FETCH_MINUTES
-        if minutes <= 0 and not force:
+        if minutes <= 0:
             return True
         due = force or (time.time() - self._last_fetch_time) >= minutes * 60
         if due and not self._sync_busy and self.git.is_valid() and self.git.has_remote("origin"):

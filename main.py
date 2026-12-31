@@ -8,6 +8,7 @@ import sys
 import os
 import json
 import threading
+import tempfile
 
 import gi
 gi.require_version('Gtk', '4.0')
@@ -135,15 +136,19 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         return default_cfg
 
     def _save_config(self):
+        tmp_file = None
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True)
-            tmp_file = CONFIG_FILE + ".tmp"
-            with open(tmp_file, "w", encoding="utf-8") as f:
+            # The configuration may contain a GitHub token. Create it private from the start.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_DIR, delete=False) as f:
+                tmp_file = f.name
                 json.dump(self.config, f, indent=2, ensure_ascii=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_file, CONFIG_FILE)
         except Exception as e:
+            if tmp_file:
+                os.unlink(tmp_file)
             print(f"[Config] Error saving config: {e}")
 
     def _build_main_layout(self):
@@ -212,6 +217,16 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         self._build_view_pulse()
         self._build_view_telemetry()
 
+    @staticmethod
+    def _load_brand_icon(image, *_):
+        # Feed GTK the final pixel dimensions, including when moving between displays.
+        pixels = image.get_pixel_size() * image.get_scale_factor()
+        path = os.path.join(APP_DIR, "assets", f"brand-{pixels}.png")
+        if os.path.isfile(path):
+            image.set_from_paintable(Gdk.Texture.new_from_filename(path))
+        elif os.path.isfile(ICON_FILE):
+            image.set_from_file(ICON_FILE)
+
     def _build_sidebar(self, parent):
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         sidebar.add_css_class("sidebar-box")
@@ -219,12 +234,11 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         sidebar.set_hexpand(False)
         parent.append(sidebar)
 
-        # Brand Header with clean transparent squircle icon
-        brand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        if os.path.exists(ICON_FILE):
-            icon_img = Gtk.Image.new_from_file(ICON_FILE)
-            icon_img.set_pixel_size(36)
-            brand_row.append(icon_img)
+        brand_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        logo = Gtk.Image(pixel_size=44, valign=Gtk.Align.CENTER)
+        logo.connect("notify::scale-factor", self._load_brand_icon)
+        self._load_brand_icon(logo)
+        brand_row.append(logo)
 
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         top_t = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -256,36 +270,22 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         repo_click.connect("released", lambda g, n, x, y: self._on_repo_card_clicked(repo_card, x, y))
         repo_card.add_controller(repo_click)
 
-        top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.sidebar_repo_name = Gtk.Label(label=self.git.get_repo_name())
-        self.sidebar_repo_name.add_css_class("repo-name-text")
-        self.sidebar_repo_name.set_ellipsize(Pango.EllipsizeMode.END)
-        self.sidebar_repo_name.set_xalign(0)
-        self.sidebar_repo_name.set_hexpand(True)
-        top_r.append(self.sidebar_repo_name)
-
-        self.btn_open_repo = Gtk.Button()
-        self.btn_open_repo.set_icon_name("folder-open-symbolic")
+        top_r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.btn_open_repo = Gtk.Button(icon_name="folder-open-symbolic", css_classes=["subtle-icon-btn", "repo-folder"])
         self.btn_open_repo.set_tooltip_text(t("btn_open_repo"))
-        self.btn_open_repo.add_css_class("subtle-icon-btn")
         self.btn_open_repo.connect("clicked", self._on_choose_repo)
         top_r.append(self.btn_open_repo)
+
+        self.sidebar_repo_name = Gtk.Label(label=self.git.get_repo_name(), css_classes=["repo-name-text"],
+                                           ellipsize=Pango.EllipsizeMode.END, xalign=0, hexpand=True)
+        top_r.append(self.sidebar_repo_name)
+        self.sidebar_branch = self._branch_button(10)
+        self._set_branch_name(self.sidebar_branch, self.git.get_current_branch() if self.git.is_valid() else "")
+        top_r.append(self.sidebar_branch)
         repo_card.append(top_r)
 
-        self.sidebar_pills_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.sidebar_branch = Gtk.Button(css_classes=["branch-badge", "branch-badge-btn"])
-        self.sidebar_branch_lbl = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=16)
-        self.sidebar_branch.set_child(self.sidebar_branch_lbl)
-        self.sidebar_branch.set_tooltip_text(t("branch_switch_tooltip"))
-        self.sidebar_branch.connect("clicked", self._on_branch_switcher_clicked)
-        self._set_sidebar_branch(self.git.get_current_branch() if self.git.is_valid() else "")
-        self.sidebar_pills_row.append(self.sidebar_branch)
-
-        self.sidebar_ahead = Gtk.Label(label="↑0 ↓0")
-        self.sidebar_ahead.add_css_class("ahead-badge")
-        self.sidebar_pills_row.append(self.sidebar_ahead)
-
-        repo_card.append(self.sidebar_pills_row)
+        self.sidebar_ahead = Gtk.Label(css_classes=["ahead-badge"], visible=False)
+        repo_card.append(self.sidebar_ahead)
         self._build_sync_row(repo_card)
         sidebar.append(repo_card)
 
@@ -430,9 +430,8 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         self.lbl_view2_title.set_text(t("tab_history"))
         self.lbl_hist_sub.set_text(t("sub_history"))
         cur_branch = self.git.get_current_branch() if self.git.is_valid() else "—"
-        self.btn_branch_switch.set_label(f"🌿 {cur_branch} ▾")
-        self.btn_branch_switch.set_tooltip_text(t("branch_switch_tooltip"))
-        self.sidebar_branch.set_tooltip_text(t("branch_switch_tooltip"))
+        for button in (self.sidebar_branch, self.btn_branch_switch):
+            self._set_branch_name(button, cur_branch if self.git.is_valid() else "")
 
         # View 3
         self.lbl_view3_title.set_text(t("tab_pulse"))
@@ -555,9 +554,9 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         if not self.git.is_valid():
             self.snapshot = None
             self.sidebar_repo_name.set_text(t("open_project_hint"))
-            self._set_sidebar_branch("")
-            self.sidebar_ahead.set_text("")
-            self.sidebar_pills_row.set_visible(False)
+            self.sidebar_repo_name.set_tooltip_text(None)
+            self._set_branch_name(self.sidebar_branch, "")
+            self.sidebar_ahead.set_visible(False)
             self.sidebar_sync_row.set_visible(False)
             self.btn_stash_shelf.set_visible(False)
             self.btn_push_only.set_visible(False)
@@ -576,10 +575,10 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         self.snapshot = snap
         ahead, behind, has_remote = snap["ahead"], snap["behind"], snap["has_origin"]
 
-        self.sidebar_pills_row.set_visible(True)
         self.btn_stash_shelf.set_visible(True)
         self.sidebar_repo_name.set_text(snap["name"])
-        self._set_sidebar_branch(snap["branch"])
+        self.sidebar_repo_name.set_tooltip_text(snap["name"])
+        self._set_branch_name(self.sidebar_branch, snap["branch"])
         self.sidebar_ahead.set_text(f"↑{ahead} ↓{behind}")
         self._refresh_sync_status(ahead, behind, has_origin=has_remote, upstream=snap["upstream"])
         self._mark_state_fresh()
@@ -593,6 +592,7 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
             self.btn_push_only.set_visible(False)
 
         self._refresh_changes_view(snap)
+        self.files_container.set_sensitive(True)
         self._update_commit_preview()
 
     def _toast(self, message, timeout=3):
@@ -627,8 +627,7 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
                     self._switch_to_repo_path(path)
                 else:
                     self.sound.play("pop")
-                    self.git.repo_path = os.path.abspath(path)
-                    self.git.root_path = None
+                    self._replace_engine(GitEngine(os.path.abspath(path)))
                     self._load_repo_data()
         except Exception as e:
             print(f"[Repo] Folder select error: {e}")
@@ -775,10 +774,23 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         )
         dlg.present()
 
+    def _replace_engine(self, git):
+        # Never retarget an engine used by an in-flight sync, branch operation or snapshot.
+        for pop in getattr(self, "_branch_popovers", {}).values():
+            pop.unparent()
+        self._branch_popovers = {}
+        self.git = git
+        self.snapshot = None
+        self.last_scan_findings = []
+        self.files_container.set_sensitive(not git.is_valid())
+        self.commit_card.set_visible(False)
+        self._reset_sync_state()
+
     def _switch_to_repo_path(self, path):
-        if self.git.set_repo(path):
+        git = GitEngine()
+        if git.set_repo(path):
             self.sound.play("click")
-            self._reset_sync_state()
+            self._replace_engine(git)
             self.config["last_repo"] = path
             self.config["first_run_completed"] = True
             recent = self.config.get("recent_repos", [])
@@ -813,9 +825,22 @@ class GitPulseWindow(ChangesViewMixin, HistoryViewMixin, InsightsViewMixin, Sync
         if not self._click_hits_button(card, x, y):
             self._on_open_quick_switcher()
 
-    def _set_sidebar_branch(self, name):
-        self.sidebar_branch_lbl.set_text(f"{name} ▾" if name else "")
-        self.sidebar_branch.set_visible(bool(name))
+    def _branch_button(self, max_chars):
+        button = Gtk.Button(css_classes=["branch-switch-btn"], valign=Gtk.Align.CENTER)
+        row = Gtk.Box(spacing=5)
+        row.append(Gtk.Image(icon_name="git-branch-symbolic", pixel_size=14))
+        button.branch_label = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=max_chars)
+        row.append(button.branch_label)
+        row.append(Gtk.Image(icon_name="pan-down-symbolic", pixel_size=10))
+        button.set_child(row)
+        button.connect("clicked", self._on_branch_switcher_clicked)
+        return button
+
+    @staticmethod
+    def _set_branch_name(button, name):
+        button.branch_label.set_text(name)
+        button.set_tooltip_text(f"{name}\n{t('branch_switch_tooltip')}")
+        button.set_visible(bool(name))
 
     def _on_branch_switcher_clicked(self, btn):
         if not self.git.is_valid():
@@ -882,6 +907,10 @@ class GitPulseApp(Adw.Application):
         # The whole UI is designed dark; keep Adw widgets (dialogs, header bars) consistent
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         self._load_css()
+        # Portable launches have no installed icon theme entry.
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        theme.add_search_path(os.path.join(APP_DIR, "assets"))
+        Gtk.Window.set_default_icon_name("git-pulse-hud")
         win = GitPulseWindow(self)
         win.present()
 

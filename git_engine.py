@@ -72,13 +72,12 @@ class GitEngine:
             env.update(extra_env)
         try:
             res = subprocess.run(
-                ["git", "-c", "core.quotepath=false"] + list(args),
+                # Even after '--', Git interprets wildcard and :(magic) paths by default.
+                ["git", "--literal-pathspecs", "-c", "core.quotepath=false"] + list(args),
                 cwd=cwd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
-                encoding="utf-8",
-                errors="replace",
                 env=env,
                 timeout=timeout,
                 check=False,
@@ -87,8 +86,10 @@ class GitEngine:
             return GitResult(False, err=f"git {args[0]} timed out after {timeout}s", code=-1)
         except (OSError, ValueError) as e:
             return GitResult(False, err=str(e), code=-1)
-        out = res.stdout.rstrip("\r\n") if strip else res.stdout
-        return GitResult(res.returncode == 0, out, res.stderr.strip(), res.returncode)
+        # Text mode normalizes CR/CRLF, which can be part of a filename in -z output.
+        out = res.stdout.decode("utf-8", errors="replace")
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        return GitResult(res.returncode == 0, out.rstrip("\r\n") if strip else out, err, res.returncode)
 
     def _run(self, args, check=False):
         """Legacy helper: stdout of a git command ('' if the repo is invalid)."""
@@ -96,7 +97,7 @@ class GitEngine:
             return ""
         return self._git(args).out
 
-    def _auth_env(self, token, remote="origin"):
+    def _auth_env(self, token, remote="origin", push=False):
         """Env vars that add an HTTP auth header to a single git process.
 
         Uses GIT_CONFIG_COUNT/KEY/VALUE (git >= 2.31), so the token is never
@@ -105,27 +106,26 @@ class GitEngine:
         """
         if not token:
             return None
-        url = self._run(["remote", "get-url", remote]).strip()
-        if not url.startswith("https://"):
-            return None
-        parts = urlsplit(url)
-        if not parts.hostname:
+        # The app token belongs to GitHub, not to an arbitrary repository's origin.
+        args = ["remote", "get-url"] + (["--push"] if push else []) + [remote]
+        url = self._run(args).strip()
+        owner, _ = self._github_coords_from_url(url)
+        if not owner or not url.startswith("https://"):
             return None
         if ":" in token:
             credentials = token
         else:
-            owner, _ = self.get_github_coords(remote)
-            credentials = f"{owner or 'x-access-token'}:{token}"
+            credentials = f"{owner}:{token}"
         encoded = base64.b64encode(credentials.encode("utf-8")).decode("ascii")
-        port = f":{parts.port}" if parts.port else ""
         return {
             "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": f"http.https://{parts.hostname}{port}/.extraheader",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
             "GIT_CONFIG_VALUE_0": f"Authorization: Basic {encoded}",
         }
 
     def _network(self, args, token=None, remote="origin"):
-        return self._git(args, timeout=NETWORK_TIMEOUT, extra_env=self._auth_env(token, remote))
+        env = self._auth_env(token, remote, push=args[0] == "push")
+        return self._git(args, timeout=NETWORK_TIMEOUT, extra_env=env)
 
     # --- Repository discovery ---
 
@@ -163,18 +163,24 @@ class GitEngine:
     def get_github_coords(self, remote="origin"):
         """Returns (owner, repo) if remote is a GitHub remote, else (None, None)."""
         remote_url = self._run(["remote", "get-url", remote]).strip()
-        if not remote_url:
+        return self._github_coords_from_url(remote_url)
+
+    @staticmethod
+    def _github_coords_from_url(url):
+        if url.startswith("git@github.com:"):
+            url = "ssh://git@github.com/" + url[len("git@github.com:"):]
+        try:
+            parts = urlsplit(url)
+            if parts.hostname != "github.com" or parts.scheme not in ("https", "ssh", "git", "http"):
+                return None, None
+            if parts.scheme == "https" and parts.port not in (None, 443):
+                return None, None
+        except ValueError:
             return None, None
-
-        clean = remote_url
-        if clean.endswith(".git"):
-            clean = clean[:-4]
-
-        # Matches https://github.com/owner/repo or git@github.com:owner/repo
-        m = re.search(r"github\.com[:/](?P<owner>[^/]+)/(?P<repo>[^/\s]+)$", clean)
-        if m:
-            return m.group("owner"), m.group("repo")
-        return None, None
+        match = re.fullmatch(r"/([\w.-]+)/([\w.-]+)/?", parts.path, re.ASCII)
+        if not match:
+            return None, None
+        return match[1], match[2].removesuffix(".git")
 
     def get_github_repo_info(self):
         """Alias for get_github_coords."""
@@ -211,9 +217,7 @@ class GitEngine:
         for key, fallback in (("user.name", fallback_name), ("user.email", fallback_email)):
             if self._run(["config", key]).strip():
                 continue
-            self._git(["config", key, fallback])
-            if not self._run(["config", "--global", key]).strip():
-                self._git(["config", "--global", key, fallback])
+            self._git(["config", "--local", key, fallback])
 
     # --- Remotes ---
 
@@ -248,11 +252,13 @@ class GitEngine:
         """Pushes the current branch to remote, setting upstream tracking."""
         if not self.is_valid():
             return False, "Not a valid repository"
-        if not branch or "HEAD" in branch or branch == "no commits":
-            branch = self.get_branch_name()
-        if not branch:
+        current = self.get_branch_name()
+        if not current:
             return False, DETACHED_HEAD_MSG
-        return self._network(["push", "-u", remote, f"{branch}:{branch}"], token, remote).pair()
+        if branch and current != branch:
+            return False, "The active branch changed during publication."
+        ref = f"refs/heads/{current}"
+        return self._network(["push", "-u", remote, f"{ref}:{ref}"], token, remote).pair()
 
     def push(self, token=None, remote="origin"):
         if not self.is_valid():
@@ -376,7 +382,7 @@ class GitEngine:
         add, dels = (stats or {}).get(path, (0, 0))
         return {"path": path, "status": status, "lines_add": add, "lines_del": dels}
 
-    def get_status_files(self):
+    def get_status_files(self, *, with_stats=True):
         """
         Returns {
             'staged':     [{'path': ..., 'status': 'M', 'lines_add': 0, 'lines_del': 0}],
@@ -395,8 +401,8 @@ class GitEngine:
         if not res.ok:
             return result
 
-        staged_stats = self._numstat(cached=True)
-        unstaged_stats = self._numstat(cached=False)
+        staged_stats = self._numstat(cached=True) if with_stats else {}
+        unstaged_stats = self._numstat(cached=False) if with_stats else {}
 
         tokens = res.out.split("\0")
         i = 0
@@ -415,10 +421,13 @@ class GitEngine:
                 if len(fields) < (10 if kind == "2" else 9):
                     continue
                 xy, path = fields[1], fields[-1]
-                if kind == "2":
-                    i += 1  # skip the original path token
                 if xy[0] != ".":
-                    result["staged"].append(self._file_item(path, xy[0], staged_stats))
+                    item = self._file_item(path, xy[0], staged_stats)
+                    if kind == "2" and xy[0] == "R" and i < len(tokens):
+                        item["original_path"] = tokens[i]
+                    result["staged"].append(item)
+                if kind == "2":
+                    i += 1
                 if xy[1] != ".":
                     result["unstaged"].append(self._file_item(path, xy[1], unstaged_stats))
             elif kind == "u":
@@ -455,12 +464,18 @@ class GitEngine:
         return self._git(["add", "--", filepath], timeout=LONG_TIMEOUT).ok
 
     def unstage_file(self, filepath):
-        if self._git(["restore", "--staged", "--", filepath]).ok:
+        # A rename occupies a single row but both paths must leave the index together.
+        paths = [filepath]
+        for item in self.get_status_files(with_stats=False)["staged"]:
+            if item["path"] == filepath and "original_path" in item:
+                paths.append(item["original_path"])
+                break
+        if self._git(["restore", "--staged", "--", *paths]).ok:
             return True
         if not self.has_commits():
             # No HEAD yet: drop the path from the index instead
             return self._git(["rm", "--cached", "--quiet", "--", filepath]).ok
-        return self._git(["reset", "-q", "HEAD", "--", filepath]).ok
+        return self._git(["reset", "-q", "HEAD", "--", *paths]).ok
 
     def stage_all(self):
         return self._git(["add", "-A"], timeout=LONG_TIMEOUT).ok
@@ -486,6 +501,16 @@ class GitEngine:
             return False, "Empty commit message"
         # Hooks (pre-commit, lint) may run here, hence the long timeout
         return self._git(args, timeout=LONG_TIMEOUT).pair()
+
+    def commit_generated_files(self, files):
+        """Publish scaffolding without including other staged or working-tree edits."""
+        if not files:
+            return False, "No generated files"
+        added = self._git(["add", "--", *files], timeout=LONG_TIMEOUT)
+        if not added.ok:
+            return added.pair()
+        message = f"chore: add {', '.join(files)}"
+        return self._git(["commit", "--only", "-m", message, "--", *files], timeout=LONG_TIMEOUT).pair()
 
     def get_last_commit_message(self):
         """(subject, body) of HEAD, or ('', '') when there are no commits."""
@@ -513,6 +538,10 @@ class GitEngine:
     def discard_file(self, filepath, untracked=False):
         """Throws away work-tree changes of one file (untracked: deletes it)."""
         if untracked:
+            # A file may have been replaced by a directory since the row was rendered.
+            full_path = os.path.join(self.root_path or "", filepath)
+            if os.path.isdir(full_path) and not os.path.islink(full_path):
+                return False, "Refusing to delete a directory"
             return self._git(["clean", "-f", "-q", "--", filepath]).pair()
         return self._git(["restore", "--worktree", "--", filepath], timeout=LONG_TIMEOUT).pair()
 
@@ -824,17 +853,19 @@ class GitEngine:
             
         return commits
 
-    def get_file_diff(self, filepath, staged=False):
-        args = ["diff"]
+    def get_file_diff(self, filepath, staged=False, original_path=None):
+        args = ["diff", "--no-color"]
         if staged:
             args.append("--cached")
         args.extend(["--", filepath])
+        if staged and original_path:
+            args.append(original_path)
         diff = self._run(args)
         if not diff and not staged and self.root_path:
             full_p = os.path.join(self.root_path, filepath)
-            if os.path.exists(full_p) and not os.path.isdir(full_p):
+            if not os.path.isdir(full_p) and self._run(["ls-files", "--others", "--exclude-standard", "-z", "--", filepath]):
                 # Untracked file: diff against nothing (exit code 1 is expected here)
-                return self._git(["diff", "--no-index", "--", "/dev/null", filepath]).out
+                return self._git(["diff", "--no-color", "--no-index", "--", "/dev/null", filepath]).out
         return diff
 
     # --- Pulse & Analytics Methods ---
